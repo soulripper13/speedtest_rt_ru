@@ -22,7 +22,7 @@ from .const import (
     BINARY_PLATFORM_X86,
     BINARY_PLATFORM_ARM64,
 )
-from .coordinator import SpeedtestCoordinator
+from .coordinator import SpeedtestCoordinator, result_store
 from .www_manager import async_setup_cards, async_register_cards, async_remove_cards_and_resources
 
 PLATFORMS = [Platform.SENSOR, Platform.BUTTON]
@@ -43,20 +43,23 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     # Create coordinator
     coordinator = SpeedtestCoordinator(hass, entry, binary_path)
 
-    # Set initial data to avoid blocking setup with a speedtest
-    coordinator.async_set_updated_data({
-        "download": 0,
-        "upload": 0,
-        "ping": 0,
-        "jitter": 0,
-        "isp": "—",
-        "server": "—",
-        "result_url": None,
-        "last_test": None,
-        "ip": None,
-        "ping_during_download": None,
-        "ping_during_upload": None,
-    })
+    # Restore the last result without blocking setup with a new speedtest.
+    initial_data = await coordinator.async_restore_result()
+    if initial_data is None:
+        initial_data = {
+            "download": 0,
+            "upload": 0,
+            "ping": 0,
+            "jitter": 0,
+            "isp": "—",
+            "server": "—",
+            "result_url": None,
+            "last_test": None,
+            "ip": None,
+            "ping_during_download": None,
+            "ping_during_upload": None,
+        }
+    coordinator.async_set_updated_data(initial_data)
 
     hass.data[DOMAIN][entry.entry_id] = {
         "binary_path": binary_path,
@@ -77,6 +80,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     entry.async_on_unload(entry.add_update_listener(async_options_updated))
 
     return True
+
+
+async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Remove the saved result when the integration entry is deleted."""
+    await result_store(hass, entry).async_remove()
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
