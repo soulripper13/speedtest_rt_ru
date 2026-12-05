@@ -11,6 +11,7 @@ from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import (
     DataUpdateCoordinator,
     UpdateFailed,
@@ -47,6 +48,11 @@ from .const import (
 _LOGGER = logging.getLogger(__name__)
 ANSI_ESCAPE_RE = re.compile(r"\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])")
 DEFAULT_SUBPROCESS_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
+
+def result_store(hass: HomeAssistant, entry: ConfigEntry) -> Store[dict[str, Any]]:
+    """Return storage for this entry's last successful result."""
+    return Store(hass, 1, f"{DOMAIN}.{entry.entry_id}", private=True, atomic_writes=True)
 
 
 def _coerce_timeout(value: Any) -> int:
@@ -115,6 +121,7 @@ class SpeedtestCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     ) -> None:
         """Initialize the coordinator."""
         self._binary_path = binary_path
+        self._result_store = result_store(hass, entry)
         self.entry = entry
 
         # Get settings from options or initial config data.
@@ -146,6 +153,19 @@ class SpeedtestCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             name=DOMAIN,
             update_interval=interval,
         )
+
+    async def async_restore_result(self) -> dict[str, Any] | None:
+        """Load the last successful test without running QMS."""
+        data = await self._result_store.async_load()
+        if not isinstance(data, dict):
+            return None
+
+        try:
+            last_test = datetime.fromisoformat(data[ATTR_DATE_LAST_TEST])
+        except (KeyError, TypeError, ValueError):
+            _LOGGER.warning("Ignoring saved speedtest result with an invalid timestamp")
+            return None
+        return {**data, ATTR_DATE_LAST_TEST: last_test}
 
     async def _async_update_data(self) -> dict[str, Any]:
         """Fetch data from QMS binary."""
@@ -179,7 +199,11 @@ class SpeedtestCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 _LOGGER.debug("Unable to parse QMS output: %r", output)
                 raise UpdateFailed("Speedtest output did not contain speed results")
 
-            data[ATTR_DATE_LAST_TEST] = datetime.now(timezone.utc)
+            last_test = datetime.now(timezone.utc)
+            data[ATTR_DATE_LAST_TEST] = last_test
+            await self._result_store.async_save(
+                {**data, ATTR_DATE_LAST_TEST: last_test.isoformat()}
+            )
             return data
 
         except UpdateFailed:
